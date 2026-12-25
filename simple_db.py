@@ -4,6 +4,7 @@ Simple SQLite database module for Porsche Tracker
 Uses built-in sqlite3 module instead of SQLAlchemy for better Python 3.13 compatibility
 """
 
+import re
 import sqlite3
 from contextlib import closing
 import json
@@ -280,6 +281,17 @@ class SimpleDB:
         """Return True for a new car, False for a refresh. Failed writes raise."""
         if not isinstance(data, dict) or not data.get("cargurus_id"):
             raise ValueError("Missing listing identity")
+        identity = str(data["cargurus_id"])
+        legacy = re.fullmatch(r"real_cg_(\d+)_\d+", identity)
+        if legacy:
+            identity = legacy.group(1)
+        elif identity.startswith(("selenium_", "scraped_", "real_cg_None_")):
+            url = data.get("url") or ""
+            match = re.search(r"(?:/listing/|[?&#]listing(?:Id)?=)(\d+)", url, re.I)
+            if not match:
+                raise ValueError("No stable listing ID")
+            identity = match.group(1)
+        data = dict(data, cargurus_id=identity)
         price = data.get("price")
         if price not in (None, ""):
             if not str(price).isascii() or not str(price).isdigit() or int(price) <= 0:
@@ -292,8 +304,21 @@ class SimpleDB:
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
                 "SELECT id, price FROM listings WHERE cargurus_id = ?",
-                (data.get("cargurus_id"),),
+                (identity,),
             ).fetchone()
+            if existing is None and identity.isascii() and identity.isdigit():
+                # Reuse a pre-upgrade row so its watch flag and price history survive.
+                existing = conn.execute("""
+                    SELECT id, price FROM listings
+                    WHERE cargurus_id GLOB ? OR (
+                        (cargurus_id GLOB 'selenium_*' OR cargurus_id GLOB 'scraped_*')
+                        AND url = ?
+                    )
+                    ORDER BY is_watched DESC, id DESC LIMIT 1
+                """, (f"real_cg_{identity}_[0-9]*", data.get("url"))).fetchone()
+                if existing is not None:
+                    conn.execute("UPDATE listings SET cargurus_id = ? WHERE id = ?",
+                                 (identity, existing["id"]))
             if existing is None:
                 self._insert_listing(conn, data)
                 return True

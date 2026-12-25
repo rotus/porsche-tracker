@@ -388,7 +388,7 @@ class RealCarGurusScraper:
             
             # Create listing data
             listing_data = {
-                'cargurus_id': f"real_cg_{listing_id}_{int(time.time())}",
+                'cargurus_id': listing_id,
                 'make': 'Porsche',
                 'model': model,
                 'year': year,

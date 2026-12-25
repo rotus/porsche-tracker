@@ -40,6 +40,15 @@ class TrackerTests(unittest.TestCase):
         self.assertTrue(self.client.post("/api/unwatch-listing/1").json["success"])
         self.assertFalse(self.client.post("/api/watch-listing/999").json["success"])
 
+    def test_upgrade_timestamped_identity_without_losing_watched_car(self):
+        self.db.add_listing(dict(self.car, cargurus_id="real_cg_123_1000"))
+        self.db.watch_listing(1)
+        self.assertFalse(self.db.save_listing(dict(self.car, cargurus_id="123", price=290000)))
+        self.assertFalse(self.db.save_listing(dict(self.car, cargurus_id="real_cg_123_2000", price=290000)))
+        self.assertEqual(self.db.get_watched_listings()[0]["price"], 290000)
+        self.assertEqual(self.db.get_gt3rs_market_data()["total_listings"], 1)
+        self.assertEqual(len(self.db.get_price_history(1)), 2)
+
     def test_history_failure_rolls_back_insert_and_refresh(self):
         self.db.save_listing(self.car)
         with closing(self.db.get_connection()) as conn:
