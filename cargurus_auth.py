@@ -416,8 +416,9 @@ class AuthenticatedCarGurusScraper:
                 try:
                     price_elem = element.find_element(By.CSS_SELECTOR, selector)
                     price_text = price_elem.text.strip()
-                    if '$' in price_text:
-                        listing['price'] = self._extract_price_from_text(price_text)
+                    amount = re.search(r'\$\s*([0-9][0-9,]*)', price_text)
+                    if amount:
+                        listing['price'] = int(amount.group(1).replace(',', ''))
                         break
                 except:
                     continue
