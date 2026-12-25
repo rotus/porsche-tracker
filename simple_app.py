@@ -154,6 +154,8 @@ def watch_criteria():
 
 @app.post('/api/criteria/<int:criteria_id>/toggle')
 def toggle_criteria(criteria_id):
+    if request.headers.get("X-Requested-With") != "XMLHttpRequest":
+        return jsonify(success=False, message="Use the tracker to update criteria"), 403
     if not db.toggle_watch_criteria(criteria_id):
         return jsonify(success=False, message="Watch criteria not found"), 404
     return jsonify(success=True)

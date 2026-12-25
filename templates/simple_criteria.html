@@ -180,7 +180,10 @@
 
     <script>
         function toggleCriteria(criteriaId) {
-            fetch(`/api/criteria/${criteriaId}/toggle`, { method: 'POST' })
+            fetch(`/api/criteria/${criteriaId}/toggle`, {
+                method: 'POST',
+                headers: {'X-Requested-With': 'XMLHttpRequest'}
+            })
                 .then(response => response.json())
                 .then(data => {
                     if (data.success) {

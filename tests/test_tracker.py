@@ -81,7 +81,10 @@ class TrackerTests(unittest.TestCase):
         response = self.client.post("/create-criteria", data={"name": "Weekend"}, follow_redirects=True)
         self.assertEqual(response.request.path, "/watch-criteria")
         self.assertIn(b"Weekend", response.data)
+        url = "/api/criteria/1/toggle"
+        self.assertEqual(self.client.post(url).status_code, 403)
         for expected in (0, 1):
-            self.assertTrue(self.client.post("/api/criteria/1/toggle").json["success"])
+            response = self.client.post(url, headers={"X-Requested-With": "XMLHttpRequest"})
+            self.assertTrue(response.json["success"])
             self.assertEqual(len(self.db.get_active_watch_criteria()), expected)
             self.assertIn(b"Weekend", self.client.get("/watch-criteria").data)
