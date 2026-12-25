@@ -74,7 +74,7 @@
                                     <label for="minYear" class="form-label"><i class="fas fa-calendar"></i> Minimum Year</label>
                                     <select class="form-control" id="minYear" name="min_year">
                                         <option value="">Any Year</option>
-                                        {% for year in range(2015, 2026) %}
+                                        {% for year in years %}
                                         <option value="{{ year }}" {% if criteria and criteria.min_year == year %}selected{% endif %}>{{ year }}</option>
                                         {% endfor %}
                                     </select>
@@ -83,7 +83,7 @@
                                     <label for="maxYear" class="form-label"><i class="fas fa-calendar-alt"></i> Maximum Year</label>
                                     <select class="form-control" id="maxYear" name="max_year">
                                         <option value="">Any Year</option>
-                                        {% for year in range(2015, 2026) %}
+                                        {% for year in years %}
                                         <option value="{{ year }}" {% if criteria and criteria.max_year == year %}selected{% endif %}>{{ year }}</option>
                                         {% endfor %}
                                     </select>
@@ -95,7 +95,7 @@
                                 <div class="col-md-6 mb-3">
                                     <label for="maxMileage" class="form-label"><i class="fas fa-road"></i> Maximum Mileage</label>
                                     <input type="number" class="form-control" id="maxMileage" name="max_mileage" 
-                                           value="{{ criteria.max_mileage if criteria else 50000 }}" 
+                                           value="{{ criteria.max_mileage if criteria.max_mileage is not none else '' }}"
                                            placeholder="e.g., 50000">
                                     <div class="form-text">Leave empty for no mileage limit</div>
                                 </div>
@@ -120,7 +120,7 @@
                                 <div class="col-md-12 mb-3">
                                     <label for="maxPrice" class="form-label"><i class="fas fa-dollar-sign"></i> Maximum Price</label>
                                     <input type="number" class="form-control" id="maxPrice" name="max_price" 
-                                           value="{{ criteria.max_price if criteria else 500000 }}" 
+                                           value="{{ criteria.max_price if criteria.max_price is not none else '' }}"
                                            placeholder="e.g., 300000">
                                     <div class="form-text">Leave empty for no price limit</div>
                                 </div>
@@ -135,9 +135,9 @@
                                 <ul class="mb-0">
                                     <li><strong>Model:</strong> {{ criteria.make }} {{ criteria.model }} {{ criteria.trim }}</li>
                                     <li><strong>Years:</strong> {{ criteria.min_year or 'Any' }} - {{ criteria.max_year or 'Any' }}</li>
-                                    <li><strong>Max Mileage:</strong> {{ "{:,}".format(criteria.max_mileage) if criteria.max_mileage else 'No limit' }}</li>
-                                    <li><strong>Max Distance:</strong> {{ criteria.max_distance }} miles from {{ criteria.user_zipcode }}</li>
-                                    <li><strong>Max Price:</strong> ${{ "{:,}".format(criteria.max_price) if criteria.max_price else 'No limit' }}</li>
+                                    <li><strong>Max Mileage:</strong> {{ "{:,}".format(criteria.max_mileage) if criteria.max_mileage is not none else 'No limit' }}</li>
+                                    <li><strong>Max Distance:</strong> {% if criteria.max_distance is none %}Any distance{% else %}{{ criteria.max_distance }} miles from {{ criteria.user_zipcode }}{% endif %}</li>
+                                    <li><strong>Max Price:</strong> {{ "${:,}".format(criteria.max_price) if criteria.max_price is not none else 'No limit' }}</li>
                                     <li><strong>Last Updated:</strong> {{ criteria.updated_at[:10] if criteria.updated_at else 'Never' }}</li>
                                 </ul>
                             </div>

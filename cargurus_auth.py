@@ -477,14 +477,6 @@ class AuthenticatedCarGurusScraper:
             # Generate a unique cargurus_id
             listing['cargurus_id'] = f"selenium_{int(time.time())}_{hash(str(listing)) % 10000}"
             
-            # Set defaults for required fields
-            if not listing.get('year'):
-                listing['year'] = 2020
-            if not listing.get('model'):
-                listing['model'] = '911'
-            if not listing.get('price'):
-                listing['price'] = 100000
-                
             return listing
                 
         except Exception as e:

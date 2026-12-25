@@ -78,7 +78,7 @@
                         {% if listing.first_seen %}
                         <div class="days-on-market">
                             <i class="fas fa-calendar"></i> 
-                            Listed {{ listing.first_seen[:10] if listing.first_seen else 'Today' }}
+                            Listed {{ (listing.first_seen|string)[:10] if listing.first_seen else 'Today' }}
                         </div>
                         {% endif %}
                     </div>
@@ -196,7 +196,7 @@
                                 </tr>
                                 <tr>
                                     <th>First Seen:</th>
-                                    <td class="text-end">{{ listing.first_seen[:10] if listing.first_seen else 'Today' }}</td>
+                                    <td class="text-end">{{ (listing.first_seen|string)[:10] if listing.first_seen else 'Today' }}</td>
                                 </tr>
                                 <tr>
                                     <th>Status:</th>
@@ -241,8 +241,8 @@
         document.addEventListener('DOMContentLoaded', function() {
             {% if price_history and price_history|length > 0 %}
             const priceData = [{
-                x: [{% for record in price_history %}'{{ record.recorded_at[:10] }}'{% if not loop.last %},{% endif %}{% endfor %}],
-                y: [{% for record in price_history %}{{ record.price }}{% if not loop.last %},{% endif %}{% endfor %}],
+                x: {{ price_history|reverse|map(attribute='recorded_at')|list|tojson }},
+                y: {{ price_history|reverse|map(attribute='price')|list|tojson }},
                 type: 'scatter',
                 mode: 'lines+markers',
                 line: { 

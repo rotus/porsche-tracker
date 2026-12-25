@@ -121,18 +121,12 @@
                             {% endif %}
                             
                             <div class="mt-3">
-                                <button class="btn btn-sm btn-outline-primary">
-                                    <i class="fas fa-edit"></i> Edit
-                                </button>
                                 <button class="btn btn-sm btn-outline-info" onclick="toggleCriteria({{ criteria.id }})">
                                     {% if criteria.is_active %}
                                         <i class="fas fa-pause"></i> Pause
                                     {% else %}
                                         <i class="fas fa-play"></i> Activate
                                     {% endif %}
-                                </button>
-                                <button class="btn btn-sm btn-outline-danger">
-                                    <i class="fas fa-trash"></i> Delete
                                 </button>
                             </div>
                         </div>
@@ -203,8 +197,7 @@
                     }
                 })
                 .catch(error => {
-                    // Fallback - just show a message for now
-                    alert('Criteria toggle functionality will be implemented soon!');
+                    alert('Could not update watch criteria.');
                 });
         }
     </script>

@@ -39,6 +39,23 @@ A comprehensive web application for tracking, monitoring, and analyzing Porsche 
 
 ## Quick Start
 
+### GT3 RS dashboard (SQLite)
+
+Run the dashboard locally with Python and Flask from the repository root.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "Flask>=3.1,<4"
+python simple_app.py
+```
+
+Open http://127.0.0.1:5000. The dashboard reads and creates `porsche_tracker.db` in the working directory. Market averages include all active GT3 RS asking prices, including sample listings if present. Saved search limits apply to the recent listings panel. Cars with unknown distance or mileage remain visible.
+
+Run `python -m unittest discover -s tests` for offline checks. The optional CarGurus integrations require the additional dependencies in `requirements-simple.txt`.
+
+### Original SQLAlchemy application
+
 ### Prerequisites
 - Python 3.8 or higher
 - Chrome browser (for web scraping)
