@@ -96,6 +96,9 @@ class RealCarGurusScraper:
                     
                     # Check if this is a VDP (individual listing) page
                     if 'vdp.action?listingId=' in attempt_url:
+                        if response.url != attempt_url:
+                            logger.info("Skipping redirected detail page to preserve listing identity")
+                            continue
                         logger.info(f"Trying individual listing: {attempt_url}")
                         listing_data = self._parse_vdp_page(soup, attempt_url)
                         if listing_data and self._is_valid_listing(listing_data):
