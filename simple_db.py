@@ -277,6 +277,13 @@ class SimpleDB:
         )
         return cursor.lastrowid
 
+    @staticmethod
+    def _listing_id_from_url(url):
+        match = re.search(
+            r"(?:[/#]listing[/_-]|[?&#]listing(?:Id)?=)(\d+)(?=[/?&#]|$)", url or "", re.I
+        )
+        return match.group(1) if match else None
+
     def save_listing(self, data: Dict) -> bool:
         """Return True for a new car, False for a refresh. Failed writes raise."""
         if not isinstance(data, dict) or not data.get("cargurus_id"):
@@ -286,13 +293,9 @@ class SimpleDB:
         if legacy:
             identity = legacy.group(1)
         elif identity.startswith(("selenium_", "scraped_", "real_cg_None_")):
-            url = data.get("url") or ""
-            match = re.search(
-                r"(?:[/#]listing[/_-]|[?&#]listing(?:Id)?=)(\d+)(?=[/?&#]|$)", url, re.I
-            )
-            if not match:
+            identity = self._listing_id_from_url(data.get("url"))
+            if not identity:
                 raise ValueError("No stable listing ID")
-            identity = match.group(1)
         data = dict(data, cargurus_id=identity)
         price = data.get("price")
         if price not in (None, ""):
@@ -310,14 +313,16 @@ class SimpleDB:
             ).fetchone()
             if existing is None and identity.isascii() and identity.isdigit():
                 # Reuse a pre-upgrade row so its watch flag and price history survive.
+                conn.create_function("listing_id_from_url", 1, self._listing_id_from_url)
                 existing = conn.execute("""
                     SELECT id, price FROM listings
                     WHERE cargurus_id GLOB ? OR (
-                        (cargurus_id GLOB 'selenium_*' OR cargurus_id GLOB 'scraped_*')
-                        AND url = ?
+                        (cargurus_id GLOB 'selenium_*' OR cargurus_id GLOB 'scraped_*'
+                         OR cargurus_id GLOB 'real_cg_None_*')
+                        AND (url = ? OR listing_id_from_url(url) = ?)
                     )
                     ORDER BY is_watched DESC, id DESC LIMIT 1
-                """, (f"real_cg_{identity}_[0-9]*", data.get("url"))).fetchone()
+                """, (f"real_cg_{identity}_[0-9]*", data.get("url"), identity)).fetchone()
                 if existing is not None:
                     conn.execute("UPDATE listings SET cargurus_id = ? WHERE id = ?",
                                  (identity, existing["id"]))

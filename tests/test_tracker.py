@@ -50,10 +50,16 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(len(self.db.get_price_history(1)), 2)
 
     def test_listing_link_variants_share_one_identity(self):
+        original_id = self.db.add_listing(dict(
+            self.car, cargurus_id="selenium_10_11", url="https://example.org/listing_123?old=1"
+        ))
+        self.db.watch_listing(original_id)
         for separator in ("-", "_", "/"):
             url = f"https://example.org/listing{separator}123?ref=search"
-            self.db.save_listing(dict(self.car, cargurus_id="scraped_100_99", url=url))
+            self.db.save_listing(dict(self.car, cargurus_id="scraped_100_99", url=url, price=280000))
         self.assertEqual([car["cargurus_id"] for car in self.db.get_active_listings()], ["123"])
+        self.assertEqual(self.db.get_watched_listings()[0]["id"], original_id)
+        self.assertEqual(self.db.get_price_history(original_id)[0]["price_change"], -20000)
 
     def test_history_failure_rolls_back_insert_and_refresh(self):
         self.db.save_listing(self.car)
