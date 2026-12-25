@@ -416,8 +416,9 @@ class AuthenticatedCarGurusScraper:
                 try:
                     price_elem = element.find_element(By.CSS_SELECTOR, selector)
                     price_text = price_elem.text.strip()
-                    if '$' in price_text:
-                        listing['price'] = self._extract_price_from_text(price_text)
+                    amount = re.search(r'\$\s*([0-9][0-9,]*)', price_text)
+                    if amount:
+                        listing['price'] = int(amount.group(1).replace(',', ''))
                         break
                 except:
                     continue
@@ -477,14 +478,6 @@ class AuthenticatedCarGurusScraper:
             # Generate a unique cargurus_id
             listing['cargurus_id'] = f"selenium_{int(time.time())}_{hash(str(listing)) % 10000}"
             
-            # Set defaults for required fields
-            if not listing.get('year'):
-                listing['year'] = 2020
-            if not listing.get('model'):
-                listing['model'] = '911'
-            if not listing.get('price'):
-                listing['price'] = 100000
-                
             return listing
                 
         except Exception as e:

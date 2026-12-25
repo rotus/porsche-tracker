@@ -4,10 +4,12 @@ Simple SQLite database module for Porsche Tracker
 Uses built-in sqlite3 module instead of SQLAlchemy for better Python 3.13 compatibility
 """
 
+import re
 import sqlite3
+from contextlib import closing
 import json
 from datetime import datetime
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional
 import logging
 
 logger = logging.getLogger(__name__)
@@ -141,6 +143,27 @@ class SimpleDB:
                 )
             ''')
             
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS search_criteria (
+                id INTEGER PRIMARY KEY,
+                min_year INTEGER,
+                max_year INTEGER,
+                max_mileage INTEGER,
+                max_distance INTEGER DEFAULT 100,
+                max_price INTEGER,
+                user_zipcode TEXT DEFAULT '94526',
+                trim TEXT DEFAULT 'GT3 RS',
+                model TEXT DEFAULT '911',
+                make TEXT DEFAULT 'Porsche',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
+            conn.execute("""
+                INSERT INTO search_criteria (min_year, max_mileage, max_price)
+                SELECT 2015, 50000, 500000 WHERE NOT EXISTS (SELECT 1 FROM search_criteria)
+            """)
+
             # Create indexes for better performance
             conn.execute('CREATE INDEX IF NOT EXISTS idx_listings_cargurus_id ON listings(cargurus_id)')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_listings_active ON listings(is_active)')
@@ -154,6 +177,7 @@ class SimpleDB:
         except sqlite3.Error as e:
             logger.error(f"Database initialization error: {e}")
             conn.rollback()
+            raise
         finally:
             conn.close()
     
@@ -223,60 +247,111 @@ class SimpleDB:
             conn.close()
     
     # Listing methods
+    # Only source-owned fields may be refreshed. Keep local watch state and identity.
+    LISTING_FIELDS = (
+        "make", "model", "year", "trim", "price", "mileage", "condition",
+        "exterior_color", "interior_color", "vin", "transmission", "drivetrain",
+        "fuel_type", "dealer_name", "city", "state", "zip_code",
+        "distance_from_user", "url", "image_urls", "description",
+    )
+
     def add_listing(self, listing_data: Dict) -> Optional[int]:
-        """Add a new listing"""
-        conn = self.get_connection()
+        """Insert a new listing only, returning None for duplicates."""
         try:
-            cursor = conn.execute('''
-                INSERT INTO listings 
-                (cargurus_id, make, model, year, trim, price, mileage, condition, 
-                 exterior_color, interior_color, vin, transmission, drivetrain, fuel_type,
-                 dealer_name, city, state, zip_code, distance_from_user, url, image_urls, description)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (
-                listing_data.get('cargurus_id'),
-                listing_data.get('make', 'Porsche'),
-                listing_data.get('model'),
-                listing_data.get('year'),
-                listing_data.get('trim'),
-                listing_data.get('price'),
-                listing_data.get('mileage'),
-                listing_data.get('condition', 'Used'),
-                listing_data.get('exterior_color'),
-                listing_data.get('interior_color'),
-                listing_data.get('vin'),
-                listing_data.get('transmission'),
-                listing_data.get('drivetrain'),
-                listing_data.get('fuel_type'),
-                listing_data.get('dealer_name'),
-                listing_data.get('city'),
-                listing_data.get('state'),
-                listing_data.get('zip_code'),
-                listing_data.get('distance_from_user'),
-                listing_data.get('url'),
-                listing_data.get('image_urls'),
-                listing_data.get('description')
-            ))
-            
-            listing_id = cursor.lastrowid
-            conn.commit()
-            
-            # Add initial price history record
-            self.add_price_history(listing_id, listing_data.get('price'))
-            
-            logger.info(f"Added new listing: {listing_id}")
-            return listing_id
-            
-        except sqlite3.IntegrityError:
-            logger.warning(f"Listing already exists: {listing_data.get('cargurus_id')}")
+            with closing(self.get_connection()) as conn, conn:
+                return self._insert_listing(conn, listing_data)
+        except sqlite3.Error as exc:
+            logger.warning("Could not insert listing: %s", exc)
             return None
-        except sqlite3.Error as e:
-            logger.error(f"Error adding listing: {e}")
-            conn.rollback()
-            return None
-        finally:
-            conn.close()
-    
+
+    def _insert_listing(self, conn, data):
+        fields = ["cargurus_id", *self.LISTING_FIELDS]
+        values = {"make": "Porsche", "condition": "Used", **data}
+        cursor = conn.execute(
+            f"INSERT INTO listings ({', '.join(fields)}) VALUES ({', '.join('?' for _ in fields)})",
+            [values.get(field) for field in fields],
+        )
+        conn.execute(
+            "INSERT INTO price_history (listing_id, price) VALUES (?, ?)",
+            (cursor.lastrowid, data.get("price")),
+        )
+        return cursor.lastrowid
+
+    @staticmethod
+    def _listing_id_from_url(url):
+        match = re.search(
+            r"(?:[/#]listing[/_-]|[?&#]listing(?:Id)?=)(\d+)(?=[/?&#]|$)", url or "", re.I
+        )
+        return match.group(1) if match else None
+
+    def save_listing(self, data: Dict) -> bool:
+        """Return True for a new car, False for a refresh. Failed writes raise."""
+        if not isinstance(data, dict) or not data.get("cargurus_id"):
+            raise ValueError("Missing listing identity")
+        identity = str(data["cargurus_id"])
+        legacy = re.fullmatch(r"real_cg_(\d+)_\d+", identity)
+        if legacy:
+            identity = legacy.group(1)
+        elif identity.startswith(("selenium_", "scraped_", "real_cg_None_")):
+            identity = self._listing_id_from_url(data.get("url"))
+            if not identity:
+                raise ValueError("No stable listing ID")
+        data = dict(data, cargurus_id=identity)
+        price = data.get("price")
+        if price not in (None, ""):
+            if not str(price).isascii() or not str(price).isdigit() or int(price) <= 0:
+                raise ValueError("Expected a positive whole-dollar price")
+            data = dict(data, price=int(price))
+        elif price == "":
+            data = dict(data, price=None)
+        with closing(self.get_connection()) as conn, conn:
+            # Serialize read-modify-write so concurrent refreshes share one baseline.
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT id, price FROM listings WHERE cargurus_id = ?",
+                (identity,),
+            ).fetchone()
+            if existing is None and identity.isascii() and identity.isdigit():
+                # Reuse a pre-upgrade row so its watch flag and price history survive.
+                conn.create_function("listing_id_from_url", 1, self._listing_id_from_url)
+                existing = conn.execute("""
+                    SELECT id, price FROM listings
+                    WHERE cargurus_id GLOB ? OR (
+                        (cargurus_id GLOB 'selenium_*' OR cargurus_id GLOB 'scraped_*'
+                         OR cargurus_id GLOB 'real_cg_None_*')
+                        AND (url = ? OR listing_id_from_url(url) = ?)
+                    )
+                    ORDER BY is_watched DESC, id DESC LIMIT 1
+                """, (f"real_cg_{identity}_[0-9]*", data.get("url"), identity)).fetchone()
+                if existing is not None:
+                    conn.execute("UPDATE listings SET cargurus_id = ? WHERE id = ?",
+                                 (identity, existing["id"]))
+            if existing is None:
+                self._insert_listing(conn, data)
+                return True
+            self._refresh_listing(conn, existing, data)
+            return False
+
+    def _refresh_listing(self, conn, existing, data):
+        fields = [field for field in self.LISTING_FIELDS if data.get(field) not in (None, "")]
+        assignments = [f"{field} = ?" for field in fields]
+        assignments.append("last_updated = CURRENT_TIMESTAMP")
+        conn.execute(
+            f"UPDATE listings SET {', '.join(assignments)} WHERE id = ?",
+            [data[field] for field in fields] + [existing["id"]],
+        )
+        if "price" in fields:
+            old_price = existing["price"]
+            price = int(data["price"])
+            if price != old_price:
+                change = price - old_price
+                percentage = 100 * change / old_price if old_price else None
+                conn.execute(
+                    "INSERT INTO price_history (listing_id, price, price_change, price_change_percentage) "
+                    "VALUES (?, ?, ?, ?)",
+                    (existing["id"], price, change, percentage),
+                )
+
     def get_listing_by_cargurus_id(self, cargurus_id: str) -> Optional[Dict]:
         """Get listing by CarGurus ID"""
         conn = self.get_connection()
@@ -326,44 +401,20 @@ class SimpleDB:
     
     def update_listing_price(self, listing_id: int, new_price: int) -> bool:
         """Update listing price and add to price history"""
-        conn = self.get_connection()
         try:
-            # Get current price
-            cursor = conn.execute('SELECT price FROM listings WHERE id = ?', (listing_id,))
-            row = cursor.fetchone()
-            if not row:
-                return False
-            
-            old_price = row[0]
-            
-            # Update listing
-            conn.execute('''
-                UPDATE listings 
-                SET price = ?, last_updated = CURRENT_TIMESTAMP 
-                WHERE id = ?
-            ''', (new_price, listing_id))
-            
-            # Add price history
-            price_change = new_price - old_price
-            price_change_pct = (price_change / old_price * 100) if old_price > 0 else 0
-            
-            conn.execute('''
-                INSERT INTO price_history 
-                (listing_id, price, price_change, price_change_percentage)
-                VALUES (?, ?, ?, ?)
-            ''', (listing_id, new_price, price_change, price_change_pct))
-            
-            conn.commit()
-            logger.info(f"Updated listing {listing_id} price: ${old_price} -> ${new_price}")
-            return True
-            
-        except sqlite3.Error as e:
-            logger.error(f"Error updating listing price: {e}")
-            conn.rollback()
+            with closing(self.get_connection()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT id, price FROM listings WHERE id = ?", (listing_id,)
+                ).fetchone()
+                if existing is None:
+                    return False
+                self._refresh_listing(conn, existing, {"price": new_price})
+                return True
+        except sqlite3.Error as exc:
+            logger.error("Error updating listing price: %s", exc)
             return False
-        finally:
-            conn.close()
-    
+
     def watch_listing(self, listing_id: int) -> bool:
         """Add listing to watch list"""
         return self._update_watch_status(listing_id, True)
@@ -376,13 +427,15 @@ class SimpleDB:
         """Update watch status for a listing"""
         conn = self.get_connection()
         try:
-            conn.execute('''
+            cursor = conn.execute('''
                 UPDATE listings 
                 SET is_watched = ?, last_updated = CURRENT_TIMESTAMP 
                 WHERE id = ?
             ''', (watched, listing_id))
             
             conn.commit()
+            if not cursor.rowcount:
+                return False
             action = "watched" if watched else "unwatched"
             logger.info(f"Listing {listing_id} {action}")
             return True
@@ -395,19 +448,23 @@ class SimpleDB:
             conn.close()
     
     # Watch criteria methods
+    def get_watch_criteria(self, active_only=False) -> List[Dict]:
+        query = "SELECT * FROM watch_criteria"
+        if active_only:
+            query += " WHERE is_active = 1"
+        with closing(self.get_connection()) as conn:
+            return [dict(row) for row in conn.execute(query + " ORDER BY created_at DESC, id DESC")]
+
     def get_active_watch_criteria(self) -> List[Dict]:
-        """Get active watch criteria"""
-        conn = self.get_connection()
-        try:
-            cursor = conn.execute('''
-                SELECT * FROM watch_criteria 
-                WHERE is_active = 1 
-                ORDER BY created_at DESC
-            ''')
-            return [dict(row) for row in cursor.fetchall()]
-        finally:
-            conn.close()
-    
+        return self.get_watch_criteria(active_only=True)
+
+    def toggle_watch_criteria(self, criteria_id):
+        with closing(self.get_connection()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE watch_criteria SET is_active = NOT is_active WHERE id = ?", (criteria_id,)
+            )
+            return cursor.rowcount == 1
+
     def add_watch_criteria(self, criteria_data: Dict) -> Optional[int]:
         """Add new watch criteria"""
         conn = self.get_connection()
@@ -473,7 +530,7 @@ class SimpleDB:
             cursor = conn.execute('''
                 SELECT * FROM price_history 
                 WHERE listing_id = ? 
-                ORDER BY recorded_at DESC
+                ORDER BY recorded_at DESC, id DESC
             ''', (listing_id,))
             return [dict(row) for row in cursor.fetchall()]
         finally:
@@ -502,7 +559,7 @@ class SimpleDB:
             cursor = conn.execute('''
                 SELECT COUNT(*) FROM price_history 
                 WHERE recorded_at > datetime('now', '-7 days')
-                AND price_change IS NOT NULL
+                AND price_change != 0
             ''')
             stats['recent_price_changes'] = cursor.fetchone()[0]
             
@@ -567,102 +624,55 @@ class SimpleDB:
         finally:
             conn.close()
     
+    GT3RS_FILTER = (
+        "is_active = 1 AND make = 'Porsche' AND model = '911' "
+        "AND replace(trim, ' ', '') LIKE '%GT3RS%'"
+    )
+
     def get_gt3rs_market_data(self, generation: str = None) -> Dict:
-        """Get GT3 RS specific market analysis"""
-        conn = self.get_connection()
-        try:
-            # Define generation year ranges
-            generation_ranges = {
-                '991.1': (2015, 2017),
-                '991.2': (2018, 2019), 
-                '992': (2022, 2024)
-            }
-            
-            # Base query for GT3 RS listings
-            where_clause = "model = '911' AND (trim LIKE '%GT3 RS%' OR trim LIKE '%GT3RS%') AND is_active = 1"
-            params = []
-            
-            if generation and generation in generation_ranges:
-                min_year, max_year = generation_ranges[generation]
-                where_clause += " AND year >= ? AND year <= ?"
-                params.extend([min_year, max_year])
-            
-            # Get current listings
-            cursor = conn.execute(f'''
-                SELECT year, price, mileage, trim, first_seen 
-                FROM listings 
-                WHERE {where_clause}
-                ORDER BY year DESC
-            ''', params)
-            
-            listings = [dict(row) for row in cursor.fetchall()]
-            
-            if not listings:
-                return {'error': 'No GT3 RS listings found'}
-            
-            # Calculate market metrics
-            prices = [listing['price'] for listing in listings if listing['price']]
-            years = [listing['year'] for listing in listings if listing['year']]
-            
-            # Group by generation
-            gen_data = {
-                '991.1': [],
-                '991.2': [],
-                '992': []
-            }
-            
-            for listing in listings:
-                year = listing['year']
-                if 2015 <= year <= 2017:
-                    gen_data['991.1'].append(listing)
-                elif 2018 <= year <= 2019:
-                    gen_data['991.2'].append(listing)
-                elif 2022 <= year <= 2024:
-                    gen_data['992'].append(listing)
-            
-            # Calculate average prices by generation
-            generation_prices = {}
-            for gen, gen_listings in gen_data.items():
-                if gen_listings:
-                    gen_prices = [l['price'] for l in gen_listings if l['price']]
-                    if gen_prices:
-                        generation_prices[gen] = {
-                            'avg_price': sum(gen_prices) // len(gen_prices),
-                            'min_price': min(gen_prices),
-                            'max_price': max(gen_prices),
-                            'count': len(gen_listings),
-                            'avg_mileage': sum(l['mileage'] for l in gen_listings if l['mileage']) // max(1, len([l for l in gen_listings if l['mileage']]))
-                        }
-            
-            return {
-                'total_listings': len(listings),
-                'overall_avg_price': sum(prices) // len(prices) if prices else 0,
-                'price_range': {'min': min(prices), 'max': max(prices)} if prices else {},
-                'year_range': {'min': min(years), 'max': max(years)} if years else {},
-                'generation_data': generation_prices,
-                'market_premium': self._calculate_gt3rs_premium(),
-                'generated_at': datetime.utcnow().isoformat()
-            }
-            
-        except Exception as e:
-            logger.error(f"Error getting GT3 RS market data: {str(e)}")
-            return {'error': str(e)}
-        finally:
-            conn.close()
-    
-    def _calculate_gt3rs_premium(self) -> float:
-        """Calculate GT3 RS market premium vs MSRP"""
-        # Estimated MSRP values for GT3 RS generations
-        msrp_estimates = {
-            '991.1': 175000,  # 2015-2017
-            '991.2': 190000,  # 2018-2019
-            '992': 240000     # 2022+
+        """Summarize active asking prices, independent of personal search filters."""
+        generations = {
+            "991.1": "year BETWEEN 2015 AND 2017",
+            "991.2": "year BETWEEN 2018 AND 2019",
+            "992": "year >= 2022",
         }
-        
-        # This would use actual market data in a real implementation
-        # For now, return estimated premium based on typical GT3 RS appreciation
-        return 45.0  # 45% premium over MSRP average
-    
+        where = self.GT3RS_FILTER + " AND price > 0"
+        if generation in generations:
+            where += " AND " + generations[generation]
+        metrics = """
+            COUNT(*) AS count, CAST(AVG(price) AS INTEGER) AS avg_price,
+            MIN(price) AS min_price, MAX(price) AS max_price,
+            CAST(AVG(mileage) AS INTEGER) AS avg_mileage
+        """
+        with closing(self.get_connection()) as conn, conn:
+            conn.execute("BEGIN")
+            totals = conn.execute(
+                f"SELECT {metrics}, MIN(year) AS first_year, MAX(year) AS last_year FROM listings WHERE {where}"
+            ).fetchone()
+            by_generation = {}
+            for name, condition in generations.items():
+                row = conn.execute(
+                    f"SELECT {metrics} FROM listings WHERE {where} AND {condition}"
+                ).fetchone()
+                if row["count"]:
+                    by_generation[name] = dict(row)
+            by_year = {
+                row["year"]: dict(row) for row in conn.execute(
+                    f"SELECT year, {metrics} FROM listings WHERE {where} "
+                    "AND year IS NOT NULL GROUP BY year ORDER BY year DESC"
+                )
+            }
+        return {
+            "total_listings": totals["count"],
+            "overall_avg_price": totals["avg_price"],
+            "price_range": {"min": totals["min_price"], "max": totals["max_price"]},
+            "year_range": {"min": totals["first_year"], "max": totals["last_year"]},
+            "generation_data": by_generation,
+            "year_data": by_year,
+            "market_premium": None,
+            "generated_at": datetime.utcnow().isoformat(),
+        }
+
     def add_gt3rs_sample_data(self):
         """Add sample GT3 RS listings for testing"""
         sample_listings = [
@@ -725,117 +735,53 @@ class SimpleDB:
                 self.add_listing(listing_data)
                 logger.info(f"Added sample GT3 RS: {listing_data['year']} {listing_data['trim']}")
 
-    def get_search_criteria(self):
-        """Get current search criteria for GT3 RS listings"""
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS search_criteria (
-                id INTEGER PRIMARY KEY,
-                min_year INTEGER,
-                max_year INTEGER,
-                max_mileage INTEGER,
-                max_distance INTEGER DEFAULT 100,
-                max_price INTEGER,
-                user_zipcode TEXT DEFAULT '94526',
-                trim TEXT DEFAULT 'GT3 RS',
-                model TEXT DEFAULT '911',
-                make TEXT DEFAULT 'Porsche',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        # Get existing criteria or create default
-        cursor.execute('SELECT * FROM search_criteria ORDER BY updated_at DESC LIMIT 1')
-        criteria = cursor.fetchone()
-        
-        if not criteria:
-            # Create default criteria
-            cursor.execute('''
-                INSERT INTO search_criteria (min_year, max_year, max_mileage, max_distance, max_price, user_zipcode, trim, model, make)
-                VALUES (2015, 2025, 50000, 100, 500000, '94526', 'GT3 RS', '911', 'Porsche')
-            ''')
-            conn.commit()
-            cursor.execute('SELECT * FROM search_criteria ORDER BY updated_at DESC LIMIT 1')
-            criteria = cursor.fetchone()
-        
-        conn.close()
-        return criteria
+    SEARCH_FIELDS = ("min_year", "max_year", "max_mileage", "max_distance", "max_price")
+    CURRENT_SEARCH = "SELECT * FROM search_criteria ORDER BY updated_at DESC, id DESC LIMIT 1"
 
-    def update_search_criteria(self, min_year=None, max_year=None, max_mileage=None, max_distance=None, max_price=None):
-        """Update search criteria for GT3 RS listings"""
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        
-        # Get current criteria
-        current_criteria = self.get_search_criteria()
-        
-        # Update with new values or keep existing
-        new_min_year = min_year if min_year is not None else current_criteria['min_year']
-        new_max_year = max_year if max_year is not None else current_criteria['max_year']
-        new_max_mileage = max_mileage if max_mileage is not None else current_criteria['max_mileage']
-        new_max_distance = max_distance if max_distance is not None else current_criteria['max_distance']
-        new_max_price = max_price if max_price is not None else current_criteria['max_price']
-        
-        cursor.execute('''
-            UPDATE search_criteria SET 
-                min_year = ?, max_year = ?, max_mileage = ?, max_distance = ?, max_price = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-        ''', (new_min_year, new_max_year, new_max_mileage, new_max_distance, new_max_price, current_criteria['id']))
-        
-        conn.commit()
-        conn.close()
-        return True
+    def get_search_criteria(self):
+        with closing(self.get_connection()) as conn:
+            return dict(conn.execute(self.CURRENT_SEARCH).fetchone())
+
+    def update_search_criteria(self, **changes):
+        """Omitted limits stay unchanged. Explicit null removes a limit."""
+        with closing(self.get_connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            criteria = dict(conn.execute(self.CURRENT_SEARCH).fetchone())
+            for field in self.SEARCH_FIELDS:
+                if field not in changes:
+                    continue
+                value = changes[field]
+                if value in (None, ""):
+                    criteria[field] = None
+                elif not str(value).isascii() or not str(value).isdigit() or len(str(value)) > 18:
+                    raise ValueError(f"{field} must be a non-negative whole number")
+                else:
+                    criteria[field] = int(value)
+            low, high = criteria["min_year"], criteria["max_year"]
+            if low is not None and high is not None and low > high:
+                raise ValueError("Minimum year cannot exceed maximum year")
+            conn.execute("""
+                UPDATE search_criteria SET min_year = :min_year, max_year = :max_year,
+                    max_mileage = :max_mileage, max_distance = :max_distance,
+                    max_price = :max_price, updated_at = CURRENT_TIMESTAMP
+                WHERE id = :id
+            """, criteria)
+            return True
 
     def get_filtered_recent_listings(self, limit=10):
-        """Get recent listings filtered by search criteria"""
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        
-        # Get current search criteria
         criteria = self.get_search_criteria()
-        
-        # Build dynamic query based on search criteria
-        query = '''
-            SELECT * FROM listings 
-            WHERE is_active = 1 
-            AND make = 'Porsche' 
-            AND model = '911' 
-            AND (trim = 'GT3 RS' OR trim LIKE '%GT3 RS%')
-        '''
-        params = []
-        
-        # Apply year filters
-        if criteria and criteria['min_year']:
-            query += ' AND year >= ?'
-            params.append(criteria['min_year'])
-        if criteria and criteria['max_year']:
-            query += ' AND year <= ?'
-            params.append(criteria['max_year'])
-            
-        # Apply mileage filter
-        if criteria and criteria['max_mileage']:
-            query += ' AND (mileage IS NULL OR mileage <= ?)'
-            params.append(criteria['max_mileage'])
-            
-        # Apply price filter
-        if criteria and criteria['max_price']:
-            query += ' AND (price IS NULL OR price <= ?)'
-            params.append(criteria['max_price'])
-            
-        # For distance filtering, we'd need to calculate distance from 94526
-        # This would require geocoding and is complex - skip for now
-        
-        query += ' ORDER BY first_seen DESC LIMIT ?'
-        params.append(limit)
-        
-        cursor.execute(query, params)
-        listings = cursor.fetchall()
-        conn.close()
-        return listings
+        query = f"""
+            SELECT * FROM listings WHERE {self.GT3RS_FILTER}
+            AND (:min_year IS NULL OR year >= :min_year)
+            AND (:max_year IS NULL OR year <= :max_year)
+            AND (:max_mileage IS NULL OR mileage IS NULL OR mileage <= :max_mileage)
+            AND (:max_price IS NULL OR price <= :max_price)
+            AND (:max_distance IS NULL OR distance_from_user IS NULL OR distance_from_user <= :max_distance)
+            ORDER BY first_seen DESC, id DESC LIMIT :limit
+        """
+        with closing(self.get_connection()) as conn:
+            return [dict(row) for row in conn.execute(query, dict(criteria, limit=limit))]
+
 
 # Global database instance
 db = SimpleDB()

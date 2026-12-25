@@ -112,27 +112,14 @@
                                 </div>
                             </div>
                             
-                            {% if criteria.notification_email %}
-                            <div class="mt-2">
-                                <small class="text-muted">
-                                    <i class="fas fa-envelope"></i> {{ criteria.notification_email }}
-                                </small>
-                            </div>
-                            {% endif %}
                             
                             <div class="mt-3">
-                                <button class="btn btn-sm btn-outline-primary">
-                                    <i class="fas fa-edit"></i> Edit
-                                </button>
                                 <button class="btn btn-sm btn-outline-info" onclick="toggleCriteria({{ criteria.id }})">
                                     {% if criteria.is_active %}
                                         <i class="fas fa-pause"></i> Pause
                                     {% else %}
                                         <i class="fas fa-play"></i> Activate
                                     {% endif %}
-                                </button>
-                                <button class="btn btn-sm btn-outline-danger">
-                                    <i class="fas fa-trash"></i> Delete
                                 </button>
                             </div>
                         </div>
@@ -193,7 +180,10 @@
 
     <script>
         function toggleCriteria(criteriaId) {
-            fetch(`/api/criteria/${criteriaId}/toggle`, { method: 'POST' })
+            fetch(`/api/criteria/${criteriaId}/toggle`, {
+                method: 'POST',
+                headers: {'X-Requested-With': 'XMLHttpRequest'}
+            })
                 .then(response => response.json())
                 .then(data => {
                     if (data.success) {
@@ -203,8 +193,7 @@
                     }
                 })
                 .catch(error => {
-                    // Fallback - just show a message for now
-                    alert('Criteria toggle functionality will be implemented soon!');
+                    alert('Could not update watch criteria.');
                 });
         }
     </script>
