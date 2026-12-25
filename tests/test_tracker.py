@@ -49,6 +49,12 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.db.get_gt3rs_market_data()["total_listings"], 1)
         self.assertEqual(len(self.db.get_price_history(1)), 2)
 
+    def test_listing_link_variants_share_one_identity(self):
+        for separator in ("-", "_", "/"):
+            url = f"https://example.org/listing{separator}123?ref=search"
+            self.db.save_listing(dict(self.car, cargurus_id="scraped_100_99", url=url))
+        self.assertEqual([car["cargurus_id"] for car in self.db.get_active_listings()], ["123"])
+
     def test_history_failure_rolls_back_insert_and_refresh(self):
         self.db.save_listing(self.car)
         with closing(self.db.get_connection()) as conn:

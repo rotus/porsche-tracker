@@ -287,7 +287,9 @@ class SimpleDB:
             identity = legacy.group(1)
         elif identity.startswith(("selenium_", "scraped_", "real_cg_None_")):
             url = data.get("url") or ""
-            match = re.search(r"(?:/listing/|[?&#]listing(?:Id)?=)(\d+)", url, re.I)
+            match = re.search(
+                r"(?:[/#]listing[/_-]|[?&#]listing(?:Id)?=)(\d+)(?=[/?&#]|$)", url, re.I
+            )
             if not match:
                 raise ValueError("No stable listing ID")
             identity = match.group(1)
